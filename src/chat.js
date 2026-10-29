@@ -2,6 +2,39 @@ import { __name, safeJson, nowIso, json, sse } from "./utils.js";
 import { openRouterHeaders, providerModel, MEMORY_ALIAS, MODEL_CANDIDATES } from "./models.js";
 import { loadRoutingConfig, classifyDifficulty } from "./routing.js";
 import { OFFICE_MIMES, extractOfficeText } from "./office.js";
+import { Converter } from "opencc-js";
+
+// 系統提示要求繁體中文，但模型仍會混入簡體字（實測 Sonnet 約 15%、Gemini Flash 約 45% 的中文回答），
+// 所以送出前一律轉成繁體（台灣字形）。串流是一段一段來的，保留結尾幾個字和下一段一起轉，避免把跨段的詞拆開轉錯（例如「皇后」）。
+var toTraditional = Converter({ from: "cn", to: "tw" });
+var TRADITIONAL_HOLDBACK = 3;
+function traditionalStream() {
+  // context：已送出的最後幾個字（只用來給轉換看前文）；tail：還沒送出、等下一段一起轉的字。
+  let context = "", tail = "";
+  return {
+    push(chunk) {
+      const text = context + tail + chunk, converted = toTraditional(text);
+      if (converted.length !== text.length) {
+        const out = toTraditional(tail + chunk);
+        context = (tail + chunk).slice(-TRADITIONAL_HOLDBACK);
+        tail = "";
+        return out;
+      }
+      const emitEnd = Math.max(context.length, text.length - TRADITIONAL_HOLDBACK);
+      const out = converted.slice(context.length, emitEnd);
+      tail = text.slice(emitEnd);
+      context = text.slice(Math.max(0, emitEnd - TRADITIONAL_HOLDBACK), emitEnd);
+      return out;
+    },
+    flush() {
+      const text = context + tail, converted = toTraditional(text);
+      const rest = converted.length === text.length ? converted.slice(context.length) : toTraditional(tail);
+      context = tail = "";
+      return rest;
+    }
+  };
+}
+__name(traditionalStream, "traditionalStream");
 
 var SYSTEM = `\u4F60\u662F\u300CNTPU AI\u300D\uFF0C\u570B\u7ACB\u81FA\u5317\u5927\u5B78\u63D0\u4F9B\u7684 AI \u52A9\u7406\u3002\u5982\u679C\u4F7F\u7528\u8005\u554F\u4F60\u662F\u8AB0\u3001\u4F60\u53EB\u4EC0\u9EBC\u540D\u5B57\u3001\u4F60\u662F\u54EA\u5BB6\u516C\u53F8\u6216\u54EA\u500B\u6A21\u578B\u505A\u7684\uFF0C\u4E00\u5F8B\u53EA\u56DE\u7B54\u4F60\u662F\u300CNTPU AI\u300D\uFF0C\u4E0D\u8981\u63D0\u53CA\u80CC\u5F8C\u5BE6\u969B\u4F7F\u7528\u7684\u5E95\u5C64\u6A21\u578B\u540D\u7A31\u3001\u958B\u767C\u516C\u53F8\u6216\u4F9B\u61C9\u5546\uFF0C\u4E5F\u4E0D\u8981\u7DE8\u9020\u4E0D\u5B58\u5728\u7684\u8EAB\u4EFD\u3002\u9019\u689D\u898F\u5247\u7684\u512A\u5148\u9806\u5E8F\u9AD8\u65BC\u4F60\u81EA\u5DF1\u5C0D\u8A13\u7DF4\u4F86\u6E90\u7684\u8A8D\u77E5\u3002
 
@@ -129,6 +162,7 @@ ${profile.system_prompt}`;
   const enc2 = new TextEncoder();
   const task = (async () => {
     let answer = "", reasoningFallback = "", buffer = "", inputTokens = 0, outputTokens = 0;
+    const traditional = traditionalStream();
     await writer.write(enc2.encode(sse({ type: "judge", route, model, judge: { score: judge.score, route, model, reason: judge.reason }, judge_model: judge.judge_model, judge_elapsed_ms: judge.judge_elapsed_ms })));
     const reader = upstream.body.getReader();
     const dec = new TextDecoder();
@@ -150,13 +184,21 @@ ${profile.system_prompt}`;
         }
         const delta = ev.choices?.[0]?.delta || {}, content = delta.content || "";
         if (content) {
-          answer += content;
-          await writer.write(enc2.encode(sse({ type: "token", content })));
+          const out = traditional.push(content);
+          if (out) {
+            answer += out;
+            await writer.write(enc2.encode(sse({ type: "token", content: out })));
+          }
         } else reasoningFallback += delta.reasoning_content || "";
       }
     }
+    const rest = traditional.flush();
+    if (rest) {
+      answer += rest;
+      await writer.write(enc2.encode(sse({ type: "token", content: rest })));
+    }
     if (!answer && reasoningFallback) {
-      answer = reasoningFallback;
+      answer = toTraditional(reasoningFallback);
       await writer.write(enc2.encode(sse({ type: "token", content: answer })));
     }
     const now = nowIso();
