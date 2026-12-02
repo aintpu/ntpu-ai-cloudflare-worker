@@ -134,7 +134,9 @@ ${req.message}` : req.message }];
 ${profile.memory}`;
   if (profile.system_prompt) instructions += `
 ${profile.system_prompt}`;
-  if (useSearch && env.TAVILY_API_KEY) instructions += "\n\u4F60\u53EF\u4EE5\u4F7F\u7528\u641C\u5C0B\u5DE5\u5177\u67E5\u8A62\u5373\u6642\u6216\u6821\u5167\u8CC7\u8A0A\uFF1B\u641C\u5C0B\u5F8C\u53EA\u80FD\u6839\u64DA\u5DE5\u5177\u7D50\u679C\u56DE\u7B54\u4E26\u9644\u4F86\u6E90\u3002";
+  // 真正的搜尋由 OpenRouter 的 web search server tool 執行；只有開啟搜尋時才附上工具（每次搜尋約 $0.007）。
+  const searchTool = useSearch ? { type: "openrouter:web_search", parameters: { engine: "exa", max_results: 5, ...req.ntpu_search_enabled && !req.search_enabled ? { allowed_domains: ["ntpu.edu.tw"] } : {} } } : null;
+  if (useSearch) instructions += "\n\u4F60\u53EF\u4EE5\u4F7F\u7528\u7DB2\u8DEF\u641C\u5C0B\u5DE5\u5177\u67E5\u8A62\u5373\u6642\u6216\u6821\u5167\u8CC7\u8A0A\uFF1B\u9700\u8981\u6700\u65B0\u8CC7\u8A0A\u6642\u8ACB\u5148\u641C\u5C0B\uFF0C\u53EA\u6839\u64DA\u641C\u5C0B\u7D50\u679C\u56DE\u7B54\uFF0C\u4E26\u9644\u4E0A\u4F86\u6E90\u3002";
   else instructions += "\n\u4F60\u6C92\u6709\u5373\u6642\u4E0A\u7DB2\u6216\u641C\u5C0B\u80FD\u529B\u3002\u82E5\u554F\u984C\u9700\u8981\u6700\u65B0\u8CC7\u8A0A\uFF0C\u8ACB\u5EFA\u8B70\u4F7F\u7528\u8005\u958B\u555F\u641C\u5C0B\uFF1B\u5207\u52FF\u5047\u88DD\u5DF2\u641C\u5C0B\u6216\u7DE8\u9020\u6700\u65B0\u8CC7\u6599\u3002";
   const routingConfig = await loadRoutingConfig(env);
   const judge = await classifyDifficulty(env, req.message, history, routingConfig, !!authUser?.admin);
@@ -146,7 +148,7 @@ ${profile.system_prompt}`;
   const fallbacks = [model, ...(MODEL_CANDIDATES[route] || []).filter((m2) => m2 !== model)];
   let upstream;
   for (const candidate of fallbacks) {
-    upstream = await fetch("https://openrouter.ai/api/v1/chat/completions", { method: "POST", headers: openRouterHeaders(env), body: JSON.stringify({ model: providerModel(candidate), messages, max_tokens: ANSWER_MAX_TOKENS, stream: true, stream_options: { include_usage: true } }) });
+    upstream = await fetch("https://openrouter.ai/api/v1/chat/completions", { method: "POST", headers: openRouterHeaders(env), body: JSON.stringify({ model: providerModel(candidate), messages, max_tokens: ANSWER_MAX_TOKENS, stream: true, stream_options: { include_usage: true }, ...searchTool ? { tools: [searchTool] } : {} }) });
     if (upstream.ok && upstream.body) { model = candidate; break; }
     const detail = await upstream.text().catch(() => "");
     console.error("OpenRouter answer request failed", upstream.status, providerModel(candidate), detail.slice(0, 500));
@@ -163,6 +165,7 @@ ${profile.system_prompt}`;
   const task = (async () => {
     let answer = "", reasoningFallback = "", buffer = "", inputTokens = 0, outputTokens = 0;
     const traditional = traditionalStream();
+    const sources = new Map();
     await writer.write(enc2.encode(sse({ type: "judge", route, model, judge: { score: judge.score, route, model, reason: judge.reason }, judge_model: judge.judge_model, judge_elapsed_ms: judge.judge_elapsed_ms })));
     const reader = upstream.body.getReader();
     const dec = new TextDecoder();
@@ -183,6 +186,10 @@ ${profile.system_prompt}`;
           outputTokens = ev.usage.completion_tokens || 0;
         }
         const delta = ev.choices?.[0]?.delta || {}, content = delta.content || "";
+        for (const a of [...delta.annotations || [], ...ev.choices?.[0]?.message?.annotations || []]) {
+          const c = a?.url_citation || a;
+          if (c?.url && /^https?:\/\//.test(c.url) && !sources.has(c.url)) sources.set(c.url, String(c.title || c.url).replace(/[\[\]\n]/g, " ").slice(0, 120));
+        }
         if (content) {
           const out = traditional.push(content);
           if (out) {
@@ -192,7 +199,10 @@ ${profile.system_prompt}`;
         } else reasoningFallback += delta.reasoning_content || "";
       }
     }
-    const rest = traditional.flush();
+    let rest = traditional.flush();
+    // 搜尋來源：模型若沒在內文寫出網址，就在文末補上清單。
+    const unlisted = [...sources].filter(([url]) => !(answer + rest).includes(url));
+    if (unlisted.length) rest += `\n\n**\u53C3\u8003\u4F86\u6E90**\n${unlisted.map(([url, title], i) => `${i + 1}. [${toTraditional(title)}](${url})`).join("\n")}`;
     if (rest) {
       answer += rest;
       await writer.write(enc2.encode(sse({ type: "token", content: rest })));
