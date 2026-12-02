@@ -126,7 +126,8 @@ ${req.quote}
 ${req.message}` : req.message }];
   const attachment = await attachmentContent(req, env, prefix);
   if (attachment) parts.push(attachment);
-  const useSearch = !!(req.search_enabled || req.ntpu_search_enabled);
+  // 介面上沒有搜尋開關，所以每題都附上搜尋工具，由模型自己判斷要不要搜尋；只有真的搜尋時才計費。
+  const useSearch = true;
   let instructions = `${SYSTEM}
 \u4ECA\u5929\u662F ${(/* @__PURE__ */ new Date()).toLocaleDateString("zh-TW", { timeZone: "Asia/Taipei" })}\u3002`;
   if (profile.memory) instructions += `
