@@ -4,7 +4,7 @@ export var JUDGE_ALIAS = "judge-model";
 export var MEMORY_ALIAS = "memory-model";
 // 難度判斷用 OpenRouter 的決策模型（Decisions API）：Decider 為主、Jev 為備援；兩者都失敗才退回 JUDGE_ALIAS（Mistral）。
 // 依 OpenRouter 建議釘選版本號，避免別名換版造成分數漂移。
-export var DECISION_JUDGES = ["perplexity/pplx-decider-v1.1-27b", "typesafe/jev-1.13"];
+export var DECISION_JUDGES = ["perplexity/pplx-decider-v1.2", "typesafe/jev-1.13"];
 // 每一級的第一個是預設模型。舊的 cloud-*-claude 別名保留在 MODEL_PROVIDER_IDS，讓歷史紀錄照原本的模型計價。
 export var MODEL_CANDIDATES = {
   small: ["cloud-small-claude-55", "cloud-small-gemini"],
@@ -29,6 +29,7 @@ export var OPENROUTER_PRICING = {
   source: "https://openrouter.ai/api/v1/models",
   usd_per_million: {
     "mistralai/mistral-small-2603": { input: 0.15, output: 0.6 },
+    "perplexity/pplx-decider-v1.2": { input: 0.02, output: 0 },
     "perplexity/pplx-decider-v1.1-27b": { input: 0.02, output: 0 },
     "typesafe/jev-1.13": { input: 0.042, output: 0 },
     "anthropic/claude-haiku-5.5": { input: 0.1, output: 0.5 },
