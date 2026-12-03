@@ -4083,9 +4083,14 @@
         method: "POST",
         headers: { "Authorization": `Bearer ${token}` },
       });
-      if (!res.ok) throw new Error("HTTP " + res.status);
-    } catch (_) {
-      // 靜默失敗即可，refreshMemoryRing 會把狀態拉回正確畫面
+      if (!res.ok) {
+        let msg = "記憶更新失敗，請稍後再試";
+        try { msg = (await res.json()).error || msg; } catch (_) {}
+        throw new Error(msg);
+      }
+      alert("記憶已更新，可在「設定」中查看");
+    } catch (e) {
+      alert(e.message || "記憶更新失敗，請稍後再試");
     } finally {
       btn.classList.remove("busy");
       await refreshMemoryRing();

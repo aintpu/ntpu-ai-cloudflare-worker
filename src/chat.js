@@ -58,11 +58,18 @@ export async function compressMemory(env, uid, sessionId, suppliedHistory = null
   const history = suppliedHistory || safeJson(session?.history_json || "[]", []);
   if (!history.length) throw new Error("\u5C0D\u8A71\u4E0D\u5B58\u5728\uFF0C\u6C92\u6709\u5167\u5BB9\u53EF\u4EE5\u66F4\u65B0");
   const turns = history.slice(-40).map((m2) => `${m2.role === "user" ? "\u4F7F\u7528\u8005" : "AI"}\uFF1A${String(m2.content || "").slice(0, 1e3)}`).join("\n\n");
-  const response = await fetch("https://openrouter.ai/api/v1/chat/completions", { method: "POST", headers: openRouterHeaders(env), body: JSON.stringify({ model: providerModel(MEMORY_ALIAS), max_tokens: 800, messages: [{ role: "system", content: MEMORY_PROMPT }, { role: "user", content: `\u65E2\u6709\u9577\u671F\u8A18\u61B6\uFF1A
+  // 記憶模型可能被下架或暫時失敗，依序改用其他便宜的模型。
+  let response;
+  for (const memModel of [providerModel(MEMORY_ALIAS), "google/gemini-3.1-flash-lite", "anthropic/claude-haiku-5.5"]) {
+  response = await fetch("https://openrouter.ai/api/v1/chat/completions", { method: "POST", headers: openRouterHeaders(env), body: JSON.stringify({ model: memModel, max_tokens: 800, messages: [{ role: "system", content: MEMORY_PROMPT }, { role: "user", content: `\u65E2\u6709\u9577\u671F\u8A18\u61B6\uFF1A
 ${profile?.memory || "\uFF08\u7121\uFF09"}
 
 \u6700\u8FD1\u5C0D\u8A71\uFF1A
 ${turns}` }] }) });
+  if (response.ok) break;
+  console.error("memory model failed", response.status, memModel, (await response.text()).slice(0, 300));
+  if (response.status === 402) break;
+  }
   if (!response.ok) throw new Error("\u8A18\u61B6\u66F4\u65B0\u5931\u6557");
   const data = await response.json();
   const memory = String(data.choices?.[0]?.message?.content || "").trim().slice(0, 2e3);

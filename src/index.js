@@ -83,7 +83,12 @@ async function conversations(req, env, url) {
     const row = await env.DB.prepare("SELECT history_json FROM sessions WHERE uid=? AND session_id=?").bind(user.uid, sid).first();
     const history = safeJson(row?.history_json || "[]", []);
     if (!history.length) return error("\u5C0D\u8A71\u4E0D\u5B58\u5728\uFF0C\u6C92\u6709\u5167\u5BB9\u53EF\u4EE5\u66F4\u65B0", 404);
-    await compressMemory(env, user.uid, sid, history);
+    try {
+      await compressMemory(env, user.uid, sid, history);
+    } catch (e) {
+      console.error("memory compress-now failed", e);
+      return error("\u8A18\u61B6\u66F4\u65B0\u5931\u6557\uFF0C\u8ACB\u7A0D\u5F8C\u518D\u8A66", 502);
+    }
     return json({ ok: true });
   }
   const share = pathMatch(path, /^\/conversations\/([^/]+)\/share$/);
