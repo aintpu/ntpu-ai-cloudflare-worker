@@ -1048,7 +1048,7 @@
             <option value="cloud-medium-claude-55">Sonnet 5.5（中模型）</option>
             <option value="cloud-medium-gemini">Gemini Flash（中模型）</option>
             <option value="cloud-large-claude-55">Opus 5.5（大模型）</option>
-            <option value="cloud-large-gemini">Gemini Pro（大模型）</option>
+            <option value="cloud-large-gemini-31">Gemini Pro（大模型）</option>
           </select>
         </div>
         <button class="save-btn" id="save-config-btn">儲存設定</button>
@@ -1956,6 +1956,7 @@
     "cloud-medium-gemini": { cls: "medium", short: "Gemini Flash",      full: "Gemini 3.5 Flash" },
     "cloud-large-claude":  { cls: "large",  short: "Opus",              full: "Claude Opus 4.8" },
     "cloud-large-gemini":  { cls: "large",  short: "Gemini Pro",        full: "Gemini 2.5 Pro" },
+    "cloud-large-gemini-31": { cls: "large", short: "Gemini Pro",       full: "Gemini 3.1 Pro" },
     "judge-model":         { cls: "small",  short: "Judge",             full: "Mistral Small 4" },
     "memory-model":        { cls: "small",  short: "Memory",            full: "Gemini 2.5 Flash" },
   };
@@ -3305,6 +3306,7 @@
       "cloud-medium-nemotron-omni": L.cfgForceMediumNemotronOmni,
       "cloud-large-claude":   L.cfgForceLargeClaude,
       "cloud-large-gemini":   L.cfgForceLargeGemini,
+      "cloud-large-gemini-31": L.cfgForceLargeGemini,
       "cloud-large-grok420":  L.cfgForceLargeGrok420,
       "cloud-large-grok420-agent": L.cfgForceLargeGrok420Agent,
       "cloud-large-nemotron-super120": L.cfgForceLargeNemotronSuper120,
