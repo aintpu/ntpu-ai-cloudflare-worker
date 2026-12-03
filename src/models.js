@@ -5,7 +5,7 @@ export var MEMORY_ALIAS = "memory-model";
 // 難度判斷用 OpenRouter 的決策模型（Decisions API）：Decider 為主、Jev 為備援；兩者都失敗才退回 JUDGE_ALIAS（Mistral）。
 // 依 OpenRouter 建議釘選版本號，避免別名換版造成分數漂移。
 export var DECISION_JUDGES = ["perplexity/pplx-decider-v1.2", "typesafe/jev-1.13"];
-// 每一級的第一個是預設模型。舊的 cloud-*-claude 別名保留在 MODEL_PROVIDER_IDS，讓歷史紀錄照原本的模型計價。
+// 同一級的 Claude 與 Gemini 地位相同，由裁判挑選；被選中的模型失敗時改用另一個。舊的 cloud-*-claude 別名保留在 MODEL_PROVIDER_IDS，讓歷史紀錄照原本的模型計價。
 export var MODEL_CANDIDATES = {
   small: ["cloud-small-claude-55", "cloud-small-gemini"],
   medium: ["cloud-medium-claude-55", "cloud-medium-gemini"],
