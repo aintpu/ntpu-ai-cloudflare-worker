@@ -6,6 +6,11 @@ export var OFFICE_MIMES = /* @__PURE__ */ new Set([
   "application/vnd.openxmlformats-officedocument.presentationml.presentation",
   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 ]);
+var OFFICE_EXTENSIONS = { docx: "wordprocessingml.document", pptx: "presentationml.presentation", xlsx: "spreadsheetml.sheet" };
+export function officeMimeFromName(name) {
+  const type = OFFICE_EXTENSIONS[String(name || "").split(".").pop().toLowerCase()];
+  return type ? `application/vnd.openxmlformats-officedocument.${type}` : "";
+}
 function decodeEntities(value) {
   return value.replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&").replaceAll("&quot;", '"').replaceAll("&#39;", "'");
 }
@@ -32,16 +37,22 @@ export function extractOfficeText(bytes, mime) {
     let entryCount = 0, totalBytes = 0;
     const files = unzipSync(bytes, {
       filter(file) {
+        // 圖片等不會解壓縮的項目不計入上限，否則含大圖的簡報會整份讀不到。
+        if (!shouldExtractOfficeEntry(file.name, mime)) return false;
         entryCount++;
         const originalSize = Number(file.originalSize);
         if (entryCount > MAX_OFFICE_ENTRIES || !Number.isSafeInteger(originalSize) || originalSize < 0 || originalSize > MAX_OFFICE_ENTRY_BYTES) throw new Error("Office archive entry exceeds limits");
         totalBytes += originalSize;
         if (totalBytes > MAX_OFFICE_TOTAL_BYTES) throw new Error("Office archive exceeds limits");
-        return shouldExtractOfficeEntry(file.name, mime);
+        return true;
       }
     }), decoder3 = new TextDecoder(), values = [];
     if (mime.includes("wordprocessingml") && files["word/document.xml"]) {
-      values.push(...taggedText(decoder3.decode(files["word/document.xml"]), "w:t"));
+      // 一段文字常被 Word 拆成很多小塊，以段落為單位接回來，句子才不會斷開。
+      for (const paragraph of decoder3.decode(files["word/document.xml"]).split("</w:p>")) {
+        const runs = [...paragraph.matchAll(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>|<w:(?:tab|br)(?:\s[^>]*)?\/>/g)].map((x3) => x3[1] === void 0 ? " " : decodeEntities(x3[1]));
+        values.push(runs.join("").trim());
+      }
     } else if (mime.includes("presentationml")) {
       const slides = Object.keys(files).filter((x3) => /^ppt\/slides\/slide\d+\.xml$/.test(x3)).sort((a2, b3) => a2.localeCompare(b3, void 0, { numeric: true }));
       for (const slide of slides) values.push(...taggedText(decoder3.decode(files[slide]), "a:t"));

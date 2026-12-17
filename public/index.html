@@ -2693,6 +2693,8 @@
             const evt = JSON.parse(raw);
             if (evt.type === "judge") {
               document.getElementById("typing")?.remove();
+              // 第一個模型沒有回答時，後端會換模型並再送一次 judge
+              if (streamRow && !fullText) streamRow.remove();
               judgeEvt  = evt;
               streamRow = _createStreamRow(evt);
             } else if (evt.type === "search" && streamRow) {
@@ -2723,6 +2725,7 @@
               if (sessionQuestionCount >= 3) setTimeout(maybeShowSessionSurvey, 500);
             } else if (evt.type === "error") {
               document.getElementById("typing")?.remove();
+              if (streamRow && !fullText) streamRow.remove();
               appendMsg("ai", "&#x26A0;&#xFE0F; " + evt.message);
             }
           } catch (_) {}

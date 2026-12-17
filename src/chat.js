@@ -1,7 +1,7 @@
 import { __name, safeJson, nowIso, json, sse } from "./utils.js";
 import { openRouterHeaders, providerModel, MEMORY_ALIAS, MODEL_CANDIDATES } from "./models.js";
 import { loadRoutingConfig, classifyDifficulty } from "./routing.js";
-import { OFFICE_MIMES, extractOfficeText } from "./office.js";
+import { OFFICE_MIMES, officeMimeFromName, extractOfficeText } from "./office.js";
 import { Converter } from "opencc-js";
 
 // 系統提示要求繁體中文，但模型仍會混入簡體字（實測 Sonnet 約 15%、Gemini Flash 約 45% 的中文回答），
@@ -89,24 +89,29 @@ async function identity(request, env, authUser) {
   return { uid: "anonymous", statsUid: `guest:${guestId}`, email: "", guest: true, encrypted: "" };
 }
 __name(identity, "identity");
-async function attachmentContent(req, env, ownerPrefix) {
+export async function attachmentContent(req, env, ownerPrefix) {
   if (!req.file_gcs_path || !env.UPLOADS) return null;
   if (!req.file_gcs_path.startsWith(ownerPrefix)) throw new Response(JSON.stringify({ detail: "\u7121\u6CD5\u5B58\u53D6\u6B64\u9644\u4EF6" }), { status: 403 });
   const object = await env.UPLOADS.get(req.file_gcs_path);
   if (!object) return null;
-  const mime = req.file_mime_type || object.httpMetadata?.contentType || "application/octet-stream";
+  let mime = req.file_mime_type || object.httpMetadata?.contentType || "application/octet-stream";
+  // 有些電腦沒裝 Office，瀏覽器給不出檔案類型，改用副檔名判斷。
+  if (mime === "application/octet-stream") mime = officeMimeFromName(req.file_name) || (/\.pdf$/i.test(req.file_name || "") ? "application/pdf" : mime);
   const bytes = new Uint8Array(await object.arrayBuffer());
-  if (mime.startsWith("text/") || /json|xml|javascript/.test(mime)) return { type: "text", text: `\u9644\u4EF6 ${req.file_name || "\u6A94\u6848"}\uFF1A
-${new TextDecoder().decode(bytes).slice(0, 5e4)}` };
+  // Office 要先判斷：它的類型名稱含有「openxmlformats」，會被下面的 xml 條件誤認成純文字。
   if (OFFICE_MIMES.has(mime)) {
     const text = extractOfficeText(bytes, mime);
     return { type: "text", text: text ? `\u4EE5\u4E0B\u662F\u6587\u4EF6 ${req.file_name || "\u9644\u4EF6"} \u7684\u5167\u5BB9\uFF1A
 ${text}` : "\uFF08\u7121\u6CD5\u53D6\u51FA\u6587\u4EF6\u6587\u5B57\u5167\u5BB9\uFF09" };
   }
+  if (mime.startsWith("text/") || /json|xml|javascript/.test(mime)) return { type: "text", text: `\u9644\u4EF6 ${req.file_name || "\u6A94\u6848"}\uFF1A
+${new TextDecoder().decode(bytes).slice(0, 5e4)}` };
   let binary = "";
   for (let i3 = 0; i3 < bytes.length; i3 += 32768) binary += String.fromCharCode(...bytes.subarray(i3, i3 + 32768));
   const data = `data:${mime};base64,${btoa(binary)}`;
-  if (mime.startsWith("image/") || mime === "application/pdf" || mime.startsWith("audio/") || mime.startsWith("video/")) return { type: "image_url", image_url: { url: data } };
+  // OpenRouter 規定 PDF 要用 file 格式；用 image_url 送的話 Claude 可能讀不到。
+  if (mime === "application/pdf") return { type: "file", file: { filename: req.file_name || "document.pdf", file_data: data } };
+  if (mime.startsWith("image/") || mime.startsWith("audio/") || mime.startsWith("video/")) return { type: "image_url", image_url: { url: data } };
   return { type: "text", text: `\uFF08\u7CFB\u7D71\u7121\u6CD5\u89E3\u6790 ${req.file_name || mime}\uFF0C\u8ACB\u6539\u7528 DOCX\u3001PPTX\u3001XLSX\u3001PDF\u3001\u5716\u7247\u3001\u97F3\u8A0A\u6216\u5F71\u7247\uFF09` };
 }
 __name(attachmentContent, "attachmentContent");
@@ -155,13 +160,18 @@ ${profile.system_prompt}`;
   // 某個模型失敗（例如 403「此地區無法使用」）時，改用同級距的下一個模型；402 是餘額不足，換模型也沒用。
   const fallbacks = [model, ...(MODEL_CANDIDATES[route] || []).filter((m2) => m2 !== model)];
   let upstream;
-  for (const candidate of fallbacks) {
-    upstream = await fetch("https://openrouter.ai/api/v1/chat/completions", { method: "POST", headers: openRouterHeaders(env), body: JSON.stringify({ model: providerModel(candidate), messages, max_tokens: ANSWER_MAX_TOKENS, stream: true, stream_options: { include_usage: true }, ...searchTool ? { tools: [searchTool] } : {} }) });
-    if (upstream.ok && upstream.body) { model = candidate; break; }
-    const detail = await upstream.text().catch(() => "");
-    console.error("OpenRouter answer request failed", upstream.status, providerModel(candidate), detail.slice(0, 500));
-    if (upstream.status === 402) break;
-  }
+  const openNext = async () => {
+    while (fallbacks.length) {
+      const candidate = fallbacks.shift();
+      upstream = await fetch("https://openrouter.ai/api/v1/chat/completions", { method: "POST", headers: openRouterHeaders(env), body: JSON.stringify({ model: providerModel(candidate), messages, max_tokens: ANSWER_MAX_TOKENS, stream: true, stream_options: { include_usage: true }, ...searchTool ? { tools: [searchTool] } : {} }) });
+      if (upstream.ok && upstream.body) { model = candidate; return true; }
+      const detail = await upstream.text().catch(() => "");
+      console.error("OpenRouter answer request failed", upstream.status, providerModel(candidate), detail.slice(0, 500));
+      if (upstream.status === 402) fallbacks.length = 0;
+    }
+    return false;
+  };
+  await openNext();
   if (!upstream.ok || !upstream.body) {
     // 402 是 OpenRouter 餘額不足；其他狀態多半是模型暫時無法使用。
     const message = upstream.status === 402 ? "AI \u670D\u52D9\u984D\u5EA6\u4E0D\u8DB3\uFF0C\u8ACB\u901A\u77E5\u7BA1\u7406\u54E1" : "\u6A21\u578B\u670D\u52D9\u66AB\u6642\u7121\u6CD5\u56DE\u61C9";
@@ -171,43 +181,78 @@ ${profile.system_prompt}`;
   const writer = ts.writable.getWriter();
   const enc2 = new TextEncoder();
   const task = (async () => {
-    let answer = "", reasoningFallback = "", buffer = "", inputTokens = 0, outputTokens = 0;
-    const traditional = traditionalStream();
+    let answer = "", inputTokens = 0, outputTokens = 0, rest = "", failure = null;
     const sources = new Map();
-    await writer.write(enc2.encode(sse({ type: "judge", route, model, judge: { score: judge.score, route, model, reason: judge.reason }, judge_model: judge.judge_model, judge_elapsed_ms: judge.judge_elapsed_ms })));
-    const reader = upstream.body.getReader();
-    const dec = new TextDecoder();
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buffer += dec.decode(value, { stream: true });
-      const lines = buffer.split("\n");
-      buffer = lines.pop() || "";
-      for (const line of lines) {
-        if (!line.startsWith("data: ")) continue;
-        const raw = line.slice(6);
-        if (raw === "[DONE]") continue;
-        const ev = safeJson(raw);
-        if (!ev) continue;
+    // OpenRouter 可能先回 200，之後才在串流裡送出錯誤，或整段沒有任何文字。
+    // 還沒輸出文字時就換同級距的下一個模型重答；已經輸出一部分則保留並註明中斷。
+    do {
+      let buffer = "", attemptInput = 0, attemptOutput = 0, finishReason = "";
+      failure = null;
+      sources.clear();
+      const traditional = traditionalStream();
+      await writer.write(enc2.encode(sse({ type: "judge", route, model, judge: { score: judge.score, route, model, reason: judge.reason }, judge_model: judge.judge_model, judge_elapsed_ms: judge.judge_elapsed_ms })));
+      const handleLine = async (line) => {
+        if (!line.startsWith("data: ")) return;
+        const ev = safeJson(line.slice(6));
+        if (!ev) return;
+        if (ev.error) failure = { code: ev.error.code, message: String(ev.error.message || ""), type: ev.error.metadata?.error_type };
         if (ev.usage) {
-          inputTokens = ev.usage.prompt_tokens || 0;
-          outputTokens = ev.usage.completion_tokens || 0;
+          attemptInput = ev.usage.prompt_tokens || 0;
+          attemptOutput = ev.usage.completion_tokens || 0;
         }
-        const delta = ev.choices?.[0]?.delta || {}, content = delta.content || "";
-        for (const a of [...delta.annotations || [], ...ev.choices?.[0]?.message?.annotations || []]) {
+        const choice = ev.choices?.[0], delta = choice?.delta || {};
+        if (choice?.finish_reason) finishReason = choice.finish_reason;
+        for (const a of [...delta.annotations || [], ...choice?.message?.annotations || []]) {
           const c = a?.url_citation || a;
           if (c?.url && /^https?:\/\//.test(c.url) && !sources.has(c.url)) sources.set(c.url, String(c.title || c.url).replace(/[\[\]\n]/g, " ").slice(0, 120));
         }
-        if (content) {
-          const out = traditional.push(content);
+        if (delta.content) {
+          const out = traditional.push(delta.content);
           if (out) {
             answer += out;
             await writer.write(enc2.encode(sse({ type: "token", content: out })));
           }
-        } else reasoningFallback += delta.reasoning_content || "";
+        }
+      };
+      const reader = upstream.body.getReader();
+      const dec = new TextDecoder();
+      while (true) {
+        let chunk;
+        try {
+          chunk = await reader.read();
+        } catch (e) {
+          failure = { message: `stream interrupted: ${e?.message || e}` };
+          break;
+        }
+        if (chunk.done) break;
+        buffer += dec.decode(chunk.value, { stream: true });
+        const lines = buffer.split("\n");
+        buffer = lines.pop() || "";
+        for (const line of lines) await handleLine(line);
       }
+      await handleLine(buffer);
+      rest = traditional.flush();
+      inputTokens += attemptInput;
+      outputTokens += attemptOutput;
+      const empty = !(answer + rest).trim();
+      if (empty && !failure) failure = { message: "empty answer" };
+      if (failure) console.error("OpenRouter answer stream failed", providerModel(model), JSON.stringify({ ...failure, message: failure.message.slice(0, 500), finishReason, attemptInput, attemptOutput, attachment: attachment?.type || null }));
+      if (!empty || failure?.code === 402) break;
+    } while (await openNext());
+    const now = nowIso();
+    const logUsage = () => {
+      const totalInput = judge.usage.input_tokens + inputTokens, totalOutput = judge.usage.output_tokens + outputTokens;
+      return env.DB.prepare("INSERT INTO usage_logs(stats_uid,email,session_id,access_type,model,route,score,input_tokens,output_tokens,guest_id_encrypted,created_at,judge_model,judge_input_tokens,judge_output_tokens,answer_input_tokens,answer_output_tokens) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(who.statsUid, who.email, req.session_id, who.guest ? "guest" : "authenticated", model, route, judge.score, totalInput, totalOutput, who.encrypted, now, judge.judge_model, judge.usage.input_tokens, judge.usage.output_tokens, inputTokens, outputTokens).run();
+    };
+    if (!(answer + rest).trim()) {
+      const message = failure?.code === 402 || upstream.status === 402 ? "AI 服務額度不足，請通知管理員" : attachment ? "模型這次沒有成功讀取附件或產生回答，請稍後再試，或改用較小的檔案" : "模型這次沒有產生回答，請稍後再試";
+      // 先送出錯誤訊息，不把空白回答存進對話紀錄；用量仍要記錄。
+      await writer.write(enc2.encode(sse({ type: "error", message }) + "data: [DONE]\n\n"));
+      await logUsage();
+      await writer.close();
+      return;
     }
-    let rest = traditional.flush();
+    if (failure) rest += "\n\n⚠️ 回答中途中斷，內容可能不完整，請再試一次。";
     // 搜尋來源：模型若沒在內文寫出網址，就在文末補上清單。
     const unlisted = [...sources].filter(([url]) => !(answer + rest).includes(url));
     if (unlisted.length) rest += `\n\n**\u53C3\u8003\u4F86\u6E90**\n${unlisted.map(([url, title], i) => `${i + 1}. [${toTraditional(title)}](${url})`).join("\n")}`;
@@ -215,11 +260,6 @@ ${profile.system_prompt}`;
       answer += rest;
       await writer.write(enc2.encode(sse({ type: "token", content: rest })));
     }
-    if (!answer && reasoningFallback) {
-      answer = toTraditional(reasoningFallback);
-      await writer.write(enc2.encode(sse({ type: "token", content: answer })));
-    }
-    const now = nowIso();
     if (!who.guest) {
       const userMessage = { role: "user", content: req.message, ...req.file_name ? { _file_name: req.file_name } : {} };
       const next = [...fullHistory, userMessage, { role: "assistant", content: answer, _route: route, _model: model, _judge_model: judge.judge_model, _score: judge.score, _reason: judge.reason }];
@@ -233,11 +273,11 @@ ${profile.system_prompt}`;
         }
       }
     }
-    const totalInput = judge.usage.input_tokens + inputTokens, totalOutput = judge.usage.output_tokens + outputTokens;
-    await env.DB.prepare("INSERT INTO usage_logs(stats_uid,email,session_id,access_type,model,route,score,input_tokens,output_tokens,guest_id_encrypted,created_at,judge_model,judge_input_tokens,judge_output_tokens,answer_input_tokens,answer_output_tokens) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(who.statsUid, who.email, req.session_id, who.guest ? "guest" : "authenticated", model, route, judge.score, totalInput, totalOutput, who.encrypted, now, judge.judge_model, judge.usage.input_tokens, judge.usage.output_tokens, inputTokens, outputTokens).run();
+    await logUsage();
     await writer.write(enc2.encode(sse({ type: "done", answer_elapsed_ms: Date.now() - answerStartedAt }) + "data: [DONE]\n\n"));
     await writer.close();
-  })().catch(async () => {
+  })().catch(async (e) => {
+    console.error("answer stream task failed", e);
     try {
       await writer.write(enc2.encode(sse({ type: "error", message: "\u7CFB\u7D71\u66AB\u6642\u7121\u6CD5\u56DE\u61C9\uFF0C\u8ACB\u7A0D\u5F8C\u518D\u8A66" })));
       await writer.close();
